@@ -186,6 +186,10 @@ def main():
         print(shown[:1200])
     if args.dry_run or not data:
         return
+    if args.max_steps > 0:
+        # smoke test on the LONGEST examples: if these fit in memory, the full run will too
+        data = sorted(data, key=lambda d: len(d["input_ids"]), reverse=True)[: args.max_steps * args.grad_accum]
+        print(f"smoke test: {len(data)} longest examples, up to {len(data[0]['input_ids'])} tokens")
 
     import inspect
     from transformers import AutoConfig, AutoModelForCausalLM, BitsAndBytesConfig, Trainer, TrainingArguments
