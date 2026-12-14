@@ -231,21 +231,38 @@ def main():
 
     # E2B's per-layer embedding table is ~2.3B unquantized parameters (~9 GB in fp32),
     # most of what is on the GPU. It is a frozen lookup table, so keep it in CPU RAM:
-    # look rows up on the CPU and send only those rows to the GPU. The input embedding
-    # stays on the GPU because the output layer shares its weights.
+    # look rows up on the CPU and send only those rows to the GPU. The table is held as a
+    # plain attribute, not a parameter, so Trainer's model.to(device) cannot move it back.
+    # The input embedding stays on the GPU because the output layer shares its weights.
+    import torch.nn.functional as F
+
+    class CpuEmbedding(torch.nn.Module):
+        def __init__(self, emb):
+            super().__init__()
+            self._table = emb.weight.detach().to("cpu")          # unregistered: never moved
+            scale = getattr(emb, "embed_scale", None)             # Gemma's scaled embedding
+            self._scale = float(scale) if scale is not None else 1.0
+            self.padding_idx = emb.padding_idx
+
+        @property
+        def weight(self):
+            return self._table
+
+        def forward(self, ids):
+            out = F.embedding(ids.to("cpu"), self._table, self.padding_idx)
+            if self._scale != 1.0:
+                out = out * self._scale
+            return out.to(ids.device)
+
     inp = model.get_input_embeddings()
-
-    def cpu_lookup(fwd):
-        def run(ids, *a, **k):
-            return fwd(ids.to("cpu"), *a, **k).to(ids.device)
-        return run
-
     moved = []
-    for name, mod in model.named_modules():
+    for name, mod in list(model.named_modules()):
         if isinstance(mod, torch.nn.Embedding) and mod is not inp and mod.weight.numel() > 2e8:
-            mod.to("cpu")
-            mod.forward = cpu_lookup(mod.forward)
+            parent_name, _, child = name.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, child, CpuEmbedding(mod))
             moved.append(f"{name} ({mod.weight.numel() / 1e9:.2f}B params)")
+            del mod
     torch.cuda.empty_cache()
     print("lookup tables moved to CPU:", moved or "none")
     print(f"  cuda:0 memory now: {torch.cuda.memory_allocated(0) / 2**30:.1f} GiB")
