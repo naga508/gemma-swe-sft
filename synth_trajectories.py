@@ -50,43 +50,76 @@ DEF_RE = re.compile(r"\b(def|class)\s+(\w+)")
 
 
 # ----------------------------------------------------------------- patch parsing
+DIFF_GIT_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+
+
+def normalize_patch_text(patch):
+    """Accept the patch however the dataset stores it: list of lines, CRLF endings, or a
+    single line with literal backslash-n escapes (double-encoded JSON)."""
+    if isinstance(patch, list):
+        patch = "\n".join(patch)
+    if not isinstance(patch, str):
+        return ""
+    patch = patch.replace("\r\n", "\n")
+    if "\n" not in patch and "\\n" in patch:
+        try:
+            patch = json.loads('"' + patch.replace('"', '\\"') + '"')
+        except json.JSONDecodeError:
+            patch = patch.replace("\\n", "\n").replace("\\t", "\t")
+    return patch
+
+
 def parse_patch(patch):
-    """Unified git diff -> [{old, new, hunks:[{old_start, old_len, section, lines:[(tag,text)]}], binary}]"""
-    files, cur, hunk, in_header = [], None, None, False
-    for line in patch.splitlines():
-        if line.startswith("diff --git "):
-            cur = {"old": None, "new": None, "hunks": [], "binary": False}
-            files.append(cur)
-            hunk, in_header = None, True
-            continue
-        if cur is None:
-            continue
-        if in_header:
-            if line.startswith("--- "):
-                p = line[4:].split("\t")[0].strip()
-                cur["old"] = None if p == "/dev/null" else re.sub(r"^a/", "", p)
+    """Unified diff -> [{old, new, hunks:[{old_start, old_len, section, lines:[(tag,text)]}], binary}].
+    Hunk bodies are consumed by their header line counts, so a removed line that itself
+    starts with '-- ' is never mistaken for a file header. Works with or without
+    'diff --git' lines."""
+    files, cur, hunk = [], None, None
+    o_left = n_left = 0
+    for line in normalize_patch_text(patch).split("\n"):
+        if hunk is not None and (o_left > 0 or n_left > 0):
+            if line.startswith("\\"):                 # "\ No newline at end of file"
                 continue
-            if line.startswith("+++ "):
-                p = line[4:].split("\t")[0].strip()
-                cur["new"] = None if p == "/dev/null" else re.sub(r"^b/", "", p)
-                continue
-            if line.startswith(("Binary files", "GIT binary patch")):
-                cur["binary"] = True
-                continue
-        m = HUNK_RE.match(line)
-        if m:
-            in_header = False
-            hunk = {"old_start": int(m.group(1)), "old_len": int(m.group(2) if m.group(2) is not None else 1),
-                    "section": m.group(5).strip(), "lines": []}
-            cur["hunks"].append(hunk)
-            continue
-        if hunk is not None:
-            if line.startswith("\\"):          # "\ No newline at end of file"
-                continue
-            tag = line[:1] if line else " "
-            if tag in " +-":
+            tag = line[:1] if line else " "          # some tools drop the space on blank context lines
+            if tag not in " +-":
+                hunk = None                          # malformed/truncated hunk: fall through to headers
+            else:
                 hunk["lines"].append((tag, line[1:]))
-    return files
+                if tag in " -":
+                    o_left -= 1
+                if tag in " +":
+                    n_left -= 1
+                continue
+        if line.startswith("\\"):
+            continue
+        m = DIFF_GIT_RE.match(line)
+        if m:
+            cur = {"old": m.group(1), "new": m.group(2), "hunks": [], "binary": False}
+            files.append(cur)
+            hunk = None
+            continue
+        if line.startswith("--- "):
+            if cur is None or cur["hunks"]:          # plain unified diff without 'diff --git'
+                cur = {"old": None, "new": None, "hunks": [], "binary": False}
+                files.append(cur)
+            p = line[4:].split("\t")[0].strip()
+            cur["old"] = None if p == "/dev/null" else re.sub(r"^a/", "", p)
+            continue
+        if line.startswith("+++ ") and cur is not None:
+            p = line[4:].split("\t")[0].strip()
+            cur["new"] = None if p == "/dev/null" else re.sub(r"^b/", "", p)
+            continue
+        if line.startswith(("Binary files", "GIT binary patch")) and cur is not None:
+            cur["binary"] = True
+            continue
+        m = HUNK_RE.match(line)
+        if m and cur is not None:
+            o_left = int(m.group(2)) if m.group(2) is not None else 1
+            n_left = int(m.group(4)) if m.group(4) is not None else 1
+            hunk = {"old_start": int(m.group(1)), "old_len": o_left, "section": m.group(5).strip(), "lines": []}
+            cur["hunks"].append(hunk)
+    # drop mode-only / rename-only entries (no content change to demonstrate)
+    return [f for f in files if f["hunks"] or f["binary"]]
 
 
 def split_clusters(hunk, min_gap=2):
@@ -258,6 +291,8 @@ def synthesize(task, snapshot_tgz, system_prompt, max_hunks=12):
     """Return (record, None) or (None, drop_reason)."""
     iid = task["instance_id"]
     files = [f for f in parse_patch(task.get("patch", "")) if f["new"] or f["old"]]
+    if not files and task.get("patch"):
+        return None, "unparseable_patch"
     if not files:
         return None, "empty_patch"
     if any(f["binary"] for f in files):
@@ -365,7 +400,8 @@ def synthesize(task, snapshot_tgz, system_prompt, max_hunks=12):
         # 6. VERIFY: our final files must equal the reference patch applied to a clean tree
         run("git reset -q && git checkout -- . && git clean -fdq", repo)
         ref = work / "ref.patch"
-        ref.write_text(task["patch"] if task["patch"].endswith("\n") else task["patch"] + "\n", encoding="utf-8")
+        ref_text = normalize_patch_text(task["patch"])
+        ref.write_text(ref_text if ref_text.endswith("\n") else ref_text + "\n", encoding="utf-8")
         _, err, rc = run(f"git apply --whitespace=nowarn {shlex.quote(str(ref))}", repo)
         if rc != 0:
             return None, "reference_patch_does_not_apply"
