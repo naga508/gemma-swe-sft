@@ -208,10 +208,10 @@ def main():
 
     bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                              bnb_4bit_compute_dtype=compute, bnb_4bit_use_double_quant=True)
-    # Split across all visible GPUs (Kaggle: 2 x T4); the large per-layer embedding
-    # tables stay unquantized, so one 16 GB T4 can be too small in fp32.
+    # Split evenly across all visible GPUs (Kaggle: 2 x T4). The unquantized per-layer
+    # embedding tables take ~11 GB in fp32; on one T4 that leaves no room for activations.
     load = dict(config=cfg, quantization_config=bnb, dtype=compute, attn_implementation="sdpa",
-                device_map="auto" if n_gpu > 1 else {"": 0},
+                device_map="balanced" if n_gpu > 1 else {"": 0},
                 max_memory={i: "13GiB" for i in range(n_gpu)} if n_gpu > 1 else None)
     model = None
     for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText"):
@@ -234,7 +234,11 @@ def main():
     # Instead of prepare_model_for_kbit_training (which upcasts EVERY unquantized weight
     # to fp32, ~10 GB for E2B's embedding tables): checkpointing + input grads only.
     model.config.use_cache = False
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    ckpt = getattr(model, "activation_checkpointing_enable", None) or model.gradient_checkpointing_enable
+    try:
+        ckpt(gradient_checkpointing_kwargs={"use_reentrant": False})
+    except TypeError:          # newer API may take no kwargs
+        ckpt()
     model.enable_input_require_grads()
     lora = LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05, bias="none",
                       task_type="CAUSAL_LM",
@@ -266,12 +270,23 @@ def main():
             att[i, :k] = 1
         return {"input_ids": ids, "labels": lab, "attention_mask": att}
 
-    targs = TrainingArguments(
+    import math
+    total_steps = args.max_steps if args.max_steps > 0 else math.ceil(len(data) * args.epochs / args.grad_accum)
+    warmup = max(1, round(0.05 * total_steps)) if args.max_steps <= 0 else 0
+    targ_kwargs = dict(
         output_dir="_train_tmp", num_train_epochs=args.epochs, max_steps=args.max_steps, per_device_train_batch_size=1,
         gradient_accumulation_steps=args.grad_accum, learning_rate=args.lr, lr_scheduler_type="cosine",
-        warmup_ratio=0.05, logging_steps=5, save_strategy="no", bf16=bf16, fp16=False,
-        gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
-        report_to="none", remove_unused_columns=False, seed=args.seed, max_grad_norm=1.0)
+        warmup_steps=warmup, logging_steps=5 if args.max_steps <= 0 else 1, save_strategy="no",
+        bf16=bf16, fp16=False, report_to="none", remove_unused_columns=False, seed=args.seed,
+        max_grad_norm=1.0)
+    # TrainingArguments changes between major versions (transformers 5 removed warmup_ratio);
+    # pass only what this version accepts and say what was skipped.
+    accepted = set(inspect.signature(TrainingArguments.__init__).parameters)
+    skipped = sorted(k for k in targ_kwargs if k not in accepted)
+    if skipped:
+        print("TrainingArguments: this transformers version does not accept", skipped)
+    targs = TrainingArguments(**{k: v for k, v in targ_kwargs.items() if k in accepted})
+    print(f"optimizer steps: {total_steps}, warmup steps: {warmup}")
     import torch.nn.functional as F
 
     class SelectiveLossTrainer(Trainer):
