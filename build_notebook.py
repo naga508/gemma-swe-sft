@@ -76,7 +76,10 @@ md("## 4. Dry run — rendering, loss mask, lengths (no GPU work)\nCheck: exampl
 code("""
 !python train_lora.py --sft {SFT_FILES} --dry-run
 """)
-md("## 5. Train")
+md("## 5. Train\nFirst a 2-step smoke test: it checks memory, that the loss is finite, and estimates the full run time.")
+code("""
+!python train_lora.py --sft {SFT_FILES} --max-steps 2
+""")
 code("""
 !python train_lora.py --sft {SFT_FILES} --out adapters/coder_lora --epochs 2 --rank 16 --lr 2e-4
 !cd adapters && zip -qr /kaggle/working/coder_lora.zip coder_lora && ls -la /kaggle/working/coder_lora.zip

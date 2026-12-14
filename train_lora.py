@@ -138,6 +138,7 @@ def main():
     ap.add_argument("--rollout-weight", type=int, default=2, help="repeat real rollouts N times")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dry-run", action="store_true", help="render/mask/length stats only")
+    ap.add_argument("--max-steps", type=int, default=-1, help="e.g. 2 for a smoke test of memory and speed")
     args = ap.parse_args()
 
     import torch
@@ -185,34 +186,70 @@ def main():
     if args.dry_run or not data:
         return
 
-    from transformers import (AutoModelForCausalLM, BitsAndBytesConfig, Trainer, TrainingArguments)
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    import inspect
+    from transformers import AutoConfig, AutoModelForCausalLM, BitsAndBytesConfig, Trainer, TrainingArguments
+    from peft import LoraConfig, get_peft_model
 
-    bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    n_gpu = torch.cuda.device_count()
+    # is_bf16_supported() is True on T4 (sm75) because PyTorch can EMULATE bf16; only
+    # Ampere (sm80) and newer have it in hardware. Gemma is unstable in fp16, so older
+    # GPUs compute in fp32.
+    bf16 = n_gpu > 0 and torch.cuda.get_device_capability(0)[0] >= 8
     compute = torch.bfloat16 if bf16 else torch.float32
-    print(f"GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none'}; "
-          f"compute dtype {compute}")
+    print(f"GPUs: {n_gpu} x {torch.cuda.get_device_name(0) if n_gpu else 'none'}; compute dtype {compute}")
+
+    # Text-only training: drop the audio/vision encoders before building the model. They
+    # are never used here, cost memory, and the audio encoder has no SDPA attention.
+    cfg = AutoConfig.from_pretrained(base)
+    dropped = [k for k in ("audio_config", "vision_config") if getattr(cfg, k, None) is not None]
+    for k in dropped:
+        setattr(cfg, k, None)
+    print("dropped encoders:", dropped or "none")
+
     bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                              bnb_4bit_compute_dtype=compute, bnb_4bit_use_double_quant=True)
-    try:
-        model = AutoModelForCausalLM.from_pretrained(base, quantization_config=bnb, torch_dtype=compute,
-                                                     device_map={"": 0}, attn_implementation="sdpa")
-    except (ValueError, KeyError) as e:
-        # Gemma 4 small models are multimodal checkpoints; text-only training can use the
-        # image-text class and simply never pass images.
-        print("AutoModelForCausalLM failed (", str(e)[:120], ") -> trying AutoModelForImageTextToText")
-        from transformers import AutoModelForImageTextToText
-        model = AutoModelForImageTextToText.from_pretrained(base, quantization_config=bnb, torch_dtype=compute,
-                                                            device_map={"": 0}, attn_implementation="sdpa")
-    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    # Split across all visible GPUs (Kaggle: 2 x T4); the large per-layer embedding
+    # tables stay unquantized, so one 16 GB T4 can be too small in fp32.
+    load = dict(config=cfg, quantization_config=bnb, dtype=compute, attn_implementation="sdpa",
+                device_map="auto" if n_gpu > 1 else {"": 0},
+                max_memory={i: "13GiB" for i in range(n_gpu)} if n_gpu > 1 else None)
+    model = None
+    for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText"):
+        for attn in ("sdpa", "eager"):
+            try:
+                import transformers
+                cls = getattr(transformers, cls_name)
+                model = cls.from_pretrained(base, **dict(load, attn_implementation=attn))
+                print(f"loaded with {cls_name}, attention={attn}")
+                break
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                print(f"{cls_name}/{attn} failed: {str(e)[:160]}")
+        if model is not None:
+            break
+    if model is None:
+        raise SystemExit("could not load the model; send the messages above")
+    for i in range(n_gpu):
+        print(f"  cuda:{i} memory after load: {torch.cuda.memory_allocated(i) / 2**30:.1f} GiB")
+
+    # Instead of prepare_model_for_kbit_training (which upcasts EVERY unquantized weight
+    # to fp32, ~10 GB for E2B's embedding tables): checkpointing + input grads only.
     model.config.use_cache = False
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
     lora = LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05, bias="none",
                       task_type="CAUSAL_LM",
-                      # language-model projections only (regex keeps vision/audio towers frozen)
+                      # language-model projections only
                       target_modules=r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
                       if any("language_model" in n for n, _ in model.named_modules())
                       else ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"])
     model = get_peft_model(model, lora)
+    if not bf16:   # LoRA weights train in fp32 on pre-Ampere GPUs
+        for n, p_ in model.named_parameters():
+            if p_.requires_grad:
+                p_.data = p_.data.float()
+    # multimodal Gemma classes may require token_type_ids while training (all text = 0)
+    fwd_params = inspect.signature(model.get_base_model().forward).parameters
+    needs_tt = "token_type_ids" in fwd_params
     model.print_trainable_parameters()
 
     pad = tok.pad_token_id
@@ -230,7 +267,7 @@ def main():
         return {"input_ids": ids, "labels": lab, "attention_mask": att}
 
     targs = TrainingArguments(
-        output_dir="_train_tmp", num_train_epochs=args.epochs, per_device_train_batch_size=1,
+        output_dir="_train_tmp", num_train_epochs=args.epochs, max_steps=args.max_steps, per_device_train_batch_size=1,
         gradient_accumulation_steps=args.grad_accum, learning_rate=args.lr, lr_scheduler_type="cosine",
         warmup_ratio=0.05, logging_steps=5, save_strategy="no", bf16=bf16, fp16=False,
         gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
@@ -250,8 +287,12 @@ def main():
         def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
             labels = inputs["labels"]
             shift = labels[0, 1:]
-            pos = (shift != -100).nonzero(as_tuple=True)[0]    # position p predicts token p+1
+            # positions p whose next token p+1 is trained; a CPU index tensor works even
+            # when the model is split across GPUs
+            pos = (shift != -100).nonzero(as_tuple=True)[0].cpu()
             fwd = {"input_ids": inputs["input_ids"], "attention_mask": inputs["attention_mask"]}
+            if needs_tt:
+                fwd["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
             try:
                 out = model(**fwd, logits_to_keep=pos)
                 logits = out.logits[0]
@@ -262,13 +303,29 @@ def main():
                     print("selective logits unavailable (", e, ") -> full logits; lower --max-seq-len if OOM")
                     self._warned = True
                 out = model(**fwd)
-                logits = out.logits[0, :-1][pos]
-            loss = F.cross_entropy(logits.float(), shift[pos])
+                logits = out.logits[0, :-1][pos.to(out.logits.device)]
+            target = shift[pos.to(shift.device)].to(logits.device)
+            loss = F.cross_entropy(logits.float(), target)
             return (loss, out) if return_outputs else loss
 
     trainer = SelectiveLossTrainer(model=model, args=targs, train_dataset=data, data_collator=collate)
     print(f"training on {len(data)} examples, rank={args.rank}, epochs={args.epochs}")
-    trainer.train()
+    import time
+    t0 = time.time()
+    result = trainer.train()
+    secs = time.time() - t0
+    for i in range(n_gpu):
+        print(f"  cuda:{i} peak memory: {torch.cuda.max_memory_allocated(i) / 2**30:.1f} GiB")
+    if args.max_steps > 0:
+        per_step = secs / args.max_steps
+        full = per_step * len(data) * args.epochs / args.grad_accum
+        loss = result.training_loss
+        if loss != loss:
+            raise SystemExit("SMOKE TEST FAILED: loss is NaN")
+        print(f"loss over {args.max_steps} steps: {loss:.3f} (expect roughly 0.3-2 at the start)")
+        print(f"SMOKE TEST OK: {per_step:.0f} s/step -> full run ~{full / 3600:.1f} h "
+              f"({len(data)} examples, {args.epochs} epochs, grad_accum {args.grad_accum})")
+        return
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
