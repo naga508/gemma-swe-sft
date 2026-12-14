@@ -1,5 +1,7 @@
 # gemma-swe-sft — fine-tuning Gemma 4 E2B into a SWE agent
 
+[![tests](https://github.com/naga508/gemma-swe-sft/actions/workflows/tests.yml/badge.svg)](https://github.com/naga508/gemma-swe-sft/actions/workflows/tests.yml)
+
 Fine-tuning the smallest Gemma 4 model to fix real repository bugs as a tool-using
 agent: verified training data generation, QLoRA SFT with assistant-only loss, and a
 held-out evaluation plan.
