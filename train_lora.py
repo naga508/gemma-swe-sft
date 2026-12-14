@@ -66,12 +66,17 @@ def load_records(paths, rollout_weight, seed):
     return recs
 
 
-def clean_messages(msgs):
+def clean_messages(msgs, keep_call_text=False):
     """Keep only keys chat templates expect; tool-call arguments as dicts (Gemma's template
-    serializes them itself; a pre-serialized JSON string would get double-encoded)."""
+    serializes them itself; a pre-serialized JSON string would get double-encoded).
+    By default the text of tool-call turns is dropped: Gemma 4's template renders it AFTER
+    the call, which would teach an act-then-explain pattern. Final answers are kept."""
     out = []
     for m in msgs:
-        c = {"role": m["role"], "content": m.get("content") or ""}
+        text = m.get("content") or ""
+        if m["role"] == "assistant" and m.get("tool_calls") and not keep_call_text:
+            text = ""
+        c = {"role": m["role"], "content": text}
         if m.get("tool_calls"):
             c["tool_calls"] = []
             for tc in m["tool_calls"]:
@@ -128,7 +133,8 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--grad-accum", type=int, default=8)
-    ap.add_argument("--max-seq-len", type=int, default=8192)
+    ap.add_argument("--max-seq-len", type=int, default=12288)
+    ap.add_argument("--keep-call-text", action="store_true", help="keep narration on tool-call turns")
     ap.add_argument("--rollout-weight", type=int, default=2, help="repeat real rollouts N times")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dry-run", action="store_true", help="render/mask/length stats only")
@@ -146,7 +152,7 @@ def main():
     recs = load_records(args.sft, args.rollout_weight, args.seed)
     data, too_long, fallback, lengths = [], 0, 0, []
     for r in recs:
-        msgs = clean_messages(r["messages"])
+        msgs = clean_messages(r["messages"], args.keep_call_text)
         ids, labels, ok = tokenize_with_mask(tok, msgs, r.get("tools"))
         lengths.append(len(ids))
         if len(ids) > args.max_seq_len:
@@ -158,6 +164,14 @@ def main():
     pct = lambda q: lengths[min(len(lengths) - 1, int(q * len(lengths)))] if lengths else 0
     print(f"examples: {len(data)} kept, {too_long} dropped > {args.max_seq_len} tokens; "
           f"length p50={pct(.5)} p90={pct(.9)} max={pct(1) if lengths else 0}")
+    edges = [4096, 6144, 8192, 10240, 12288, 16384, 10 ** 9]
+    hist, lo = [], 0
+    for e in edges:
+        n = sum(lo < L <= e for L in lengths)
+        if n:
+            hist.append(f"<={e if e < 10 ** 9 else 'inf'}: {n}")
+        lo = e
+    print("length histogram:", ", ".join(hist))
     trained = sum(sum(1 for x in d["labels"] if x != -100) for d in data)
     total = sum(len(d["input_ids"]) for d in data)
     print(f"assistant-token fraction: {trained / max(total, 1):.1%}"
@@ -221,7 +235,38 @@ def main():
         warmup_ratio=0.05, logging_steps=5, save_strategy="no", bf16=bf16, fp16=False,
         gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
         report_to="none", remove_unused_columns=False, seed=args.seed, max_grad_norm=1.0)
-    trainer = Trainer(model=model, args=targs, train_dataset=data, data_collator=collate)
+    import torch.nn.functional as F
+
+    class SelectiveLossTrainer(Trainer):
+        """Computes logits only at trained positions. Gemma's ~262K-token vocabulary makes
+        full logits for an 8K sequence ~8 GB in fp32, more than a T4 has to spare; only
+        ~10-20% of positions are assistant tokens, so this cuts that memory 5-10x."""
+
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            # we return a per-example mean, so let Trainer divide by grad-accum steps
+            self.model_accepts_loss_kwargs = False
+
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            labels = inputs["labels"]
+            shift = labels[0, 1:]
+            pos = (shift != -100).nonzero(as_tuple=True)[0]    # position p predicts token p+1
+            fwd = {"input_ids": inputs["input_ids"], "attention_mask": inputs["attention_mask"]}
+            try:
+                out = model(**fwd, logits_to_keep=pos)
+                logits = out.logits[0]
+                if logits.shape[0] != pos.shape[0]:
+                    raise ValueError("logits_to_keep ignored")
+            except (TypeError, ValueError) as e:
+                if not getattr(self, "_warned", False):
+                    print("selective logits unavailable (", e, ") -> full logits; lower --max-seq-len if OOM")
+                    self._warned = True
+                out = model(**fwd)
+                logits = out.logits[0, :-1][pos]
+            loss = F.cross_entropy(logits.float(), shift[pos])
+            return (loss, out) if return_outputs else loss
+
+    trainer = SelectiveLossTrainer(model=model, args=targs, train_dataset=data, data_collator=collate)
     print(f"training on {len(data)} examples, rank={args.rank}, epochs={args.epochs}")
     trainer.train()
 

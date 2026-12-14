@@ -34,5 +34,8 @@ assert '"status": "ok"' in masked and '"status": "ok"' not in trained           
 assert "<call>edit_file" in trained and "<call>submit_patch" in trained                     # tool calls trained
 assert trained.count("<end_of_turn>") == sum(m["role"] == "assistant" for m in msgs)        # learns to stop
 assert "<start_of_turn>model" not in trained                                                # prompt header masked
+call_text = [m["content"] for m in rec["messages"] if m["role"] == "assistant" and m.get("tool_calls") and m["content"]]
+assert call_text and not any(t in trained for t in call_text), "tool-call narration should be dropped"
+assert rec["messages"][-1]["content"] in trained, "final answer must be trained"
 print(f"MASK OK: {len(ids)} tokens, {sum(l != -100 for l in labels)} trained ({sum(l != -100 for l in labels)/len(ids):.1%})")
 print("trained text starts:", trained[:160].replace("\n", "\\n"))

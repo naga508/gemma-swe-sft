@@ -227,7 +227,9 @@ def pick_needle(fp, content):
     return None
 
 
-def merged_regions(hunks, pad=12, gap=20, cap=2):
+def merged_regions(hunks, pad=6, gap=10, cap=2, max_len=60):
+    """Line ranges to read before editing: each hunk +/- pad lines, nearby hunks merged,
+    at most `cap` ranges of at most `max_len` lines (the agent prompt asks for ~40-line reads)."""
     regs = []
     for h in sorted(hunks, key=lambda x: x["old_start"]):
         s, e = max(1, h["old_start"] - pad), h["old_start"] + max(h["old_len"], 1) + pad
@@ -235,7 +237,7 @@ def merged_regions(hunks, pad=12, gap=20, cap=2):
             regs[-1][1] = max(regs[-1][1], e)
         else:
             regs.append([s, e])
-    return regs[:cap]
+    return [[s, min(e, s + max_len)] for s, e in regs[:cap]]
 
 
 # ----------------------------------------------------------------- execution
