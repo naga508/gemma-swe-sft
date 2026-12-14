@@ -141,6 +141,7 @@ def main():
     ap.add_argument("--max-steps", type=int, default=-1, help="e.g. 2 for a smoke test of memory and speed")
     args = ap.parse_args()
 
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from transformers import AutoTokenizer
 
@@ -208,11 +209,8 @@ def main():
 
     bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                              bnb_4bit_compute_dtype=compute, bnb_4bit_use_double_quant=True)
-    # Split evenly across all visible GPUs (Kaggle: 2 x T4). The unquantized per-layer
-    # embedding tables take ~11 GB in fp32; on one T4 that leaves no room for activations.
     load = dict(config=cfg, quantization_config=bnb, dtype=compute, attn_implementation="sdpa",
-                device_map="balanced" if n_gpu > 1 else {"": 0},
-                max_memory={i: "13GiB" for i in range(n_gpu)} if n_gpu > 1 else None)
+                device_map={"": 0})
     model = None
     for cls_name in ("AutoModelForCausalLM", "AutoModelForImageTextToText"):
         for attn in ("sdpa", "eager"):
@@ -230,6 +228,27 @@ def main():
         raise SystemExit("could not load the model; send the messages above")
     for i in range(n_gpu):
         print(f"  cuda:{i} memory after load: {torch.cuda.memory_allocated(i) / 2**30:.1f} GiB")
+
+    # E2B's per-layer embedding table is ~2.3B unquantized parameters (~9 GB in fp32),
+    # most of what is on the GPU. It is a frozen lookup table, so keep it in CPU RAM:
+    # look rows up on the CPU and send only those rows to the GPU. The input embedding
+    # stays on the GPU because the output layer shares its weights.
+    inp = model.get_input_embeddings()
+
+    def cpu_lookup(fwd):
+        def run(ids, *a, **k):
+            return fwd(ids.to("cpu"), *a, **k).to(ids.device)
+        return run
+
+    moved = []
+    for name, mod in model.named_modules():
+        if isinstance(mod, torch.nn.Embedding) and mod is not inp and mod.weight.numel() > 2e8:
+            mod.to("cpu")
+            mod.forward = cpu_lookup(mod.forward)
+            moved.append(f"{name} ({mod.weight.numel() / 1e9:.2f}B params)")
+    torch.cuda.empty_cache()
+    print("lookup tables moved to CPU:", moved or "none")
+    print(f"  cuda:0 memory now: {torch.cuda.memory_allocated(0) / 2**30:.1f} GiB")
 
     # Instead of prepare_model_for_kbit_training (which upcasts EVERY unquantized weight
     # to fp32, ~10 GB for E2B's embedding tables): checkpointing + input grads only.
