@@ -1,0 +1,7 @@
+# Only needed for train_lora.py (run on a GPU, e.g. Kaggle T4/P100).
+# Data generation and all tests use the Python standard library + git only.
+torch
+transformers>=4.57
+accelerate
+peft
+bitsandbytes
