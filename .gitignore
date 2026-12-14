@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+splits/
+adapters/
+results/
+_train_tmp/
+*.zip
+.ipynb_checkpoints/
