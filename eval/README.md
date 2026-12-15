@@ -1,0 +1,27 @@
+# Held-out A/B evaluation
+
+The adapter is evaluated with the official `swegemma` harness, served by vLLM with
+LoRA, on the **22 val tasks** that were never used for training (`splits/val_ids.json`,
+shipped inside `coder_lora.zip`).
+
+Two runs of the same notebook, differing only in `USE_ADAPTER`:
+
+| | base | adapter |
+|---|---|---|
+| model | `gemma-4-e2b-it-qat-w4a16-ct` | same + `coder_lora` |
+| system prompt | the one used in training (`sft_common.DEFAULT_SYSTEM_PROMPT`) | same |
+| tasks | 22 held-out val tasks | same |
+| budget | 10 min, 28 tool calls, 240 s per command | same |
+
+How it is built: a copy of the competition's getting-started notebook (not included
+here) with three changes:
+1. `MODEL_NAME = 'gemma-4-e2b-it-qat-w4a16-ct'`
+2. `ab_setup_cell.py` inserted after the dataset cell
+3. the evaluation cell runs on the val tasks with the fixed budget and writes
+   `ab_<arm>.json` (resolved count and per-task results)
+
+Note: the adapter was trained on the full-precision E2B weights and is served on the
+QAT (w4a16) checkpoint the harness uses; the A/B measures it in that setting.
+
+With 22 tasks, a difference of 1-2 tasks is within noise; repeat runs (different
+seeds) before claiming a gain.
