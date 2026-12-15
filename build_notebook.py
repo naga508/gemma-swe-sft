@@ -47,7 +47,7 @@ print("fields:", list(row))
 """)
 md("## 2. Synthesize demonstrations for the TRAIN split")
 code("""
-!python synth_trajectories.py --tasks {TASKS} --snapshots-dir {SNAPS} --ids splits/train_ids.json --out data/sft_synth.jsonl | tail -4
+!python synth_trajectories.py --tasks {TASKS} --snapshots-dir {SNAPS} --ids splits/train_ids.json --out data/sft_synth.jsonl
 n_synth = sum(1 for _ in open("data/sft_synth.jsonl"))
 assert n_synth > 0, "no trajectories were produced -- see the DROP reasons above"
 print("synthetic trajectories:", n_synth)
