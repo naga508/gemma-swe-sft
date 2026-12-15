@@ -79,14 +79,14 @@ print(SFT_FILES)
 """)
 md("## 4. Dry run — rendering, loss mask, lengths (no GPU work)\nCheck: examples kept, the length histogram, and that the printed *trained tokens* are tool calls and the final answer only.")
 code("""
-!python train_lora.py --sft {SFT_FILES} --dry-run --max-seq-len 8192 2>&1 | grep -v UNEXPECTED
+!python train_lora.py --sft {SFT_FILES} --dry-run --max-seq-len 6144 2>&1 | grep -v UNEXPECTED
 """)
 md("""## 5. Train
 On a T4 everything runs in fp32 and attention memory grows with the square of sequence length, so the longest examples set the memory peak. The smoke test trains 2 steps on the **longest** examples at a length limit, falling back to a smaller limit if it runs out of memory. The full run then uses the limit that passed.""")
 code("""
 import subprocess, sys
 MAXLEN = None
-for L in (8192, 6144, 4096):
+for L in (6144, 4096):   # 8192 ran out of memory on a 15 GB T4 (fp32), Dec 2026
     p = subprocess.run([sys.executable, "train_lora.py", "--sft", *SFT_FILES.split(), "--max-steps", "2", "--max-seq-len", str(L)],
                        capture_output=True, text=True)
     log = [l for l in (p.stdout + p.stderr).splitlines() if "UNEXPECTED" not in l]
