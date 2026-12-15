@@ -1,7 +1,7 @@
 # Only needed for train_lora.py (run on a GPU, e.g. Kaggle T4/P100).
 # Data generation and all tests use the Python standard library + git only.
 torch
-transformers>=4.57
+transformers==5.27.1   # versions verified on Kaggle (T4), Dec 2026
 accelerate
-peft
+peft==0.22.0
 bitsandbytes

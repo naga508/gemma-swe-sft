@@ -21,9 +21,11 @@ Trains a LoRA adapter on agent trajectories in the exact tool format of the `swe
 - Gemma 4 → **Transformers** → `gemma-4-e2b-it` (full-precision weights to train on)
 
 Held-out **val** tasks are never used for training; evaluate the adapter on them with the starter notebook's Evaluator.
+
+**Run it unattended:** *Save Version → Save & Run All (Commit)*. The whole notebook runs in the background (up to 12 h, no browser needed) and `coder_lora.zip` appears under the version's **Output** tab. Every step checks its own result and stops with a clear message if something is wrong.
 """)
 code("""
-!pip install -q -U "transformers>=4.57" accelerate peft bitsandbytes
+!pip install -q "transformers==5.27.1" "peft==0.22.0" accelerate bitsandbytes
 import transformers, peft, torch; print(transformers.__version__, peft.__version__, torch.cuda.get_device_name(0) if torch.cuda.is_available() else "NO GPU")
 """)
 md("## Source files (identical to the tested kit)")
@@ -45,7 +47,10 @@ print("fields:", list(row))
 """)
 md("## 2. Synthesize demonstrations for the TRAIN split")
 code("""
-!python synth_trajectories.py --tasks {TASKS} --snapshots-dir {SNAPS} --ids splits/train_ids.json --out data/sft_synth.jsonl
+!python synth_trajectories.py --tasks {TASKS} --snapshots-dir {SNAPS} --ids splits/train_ids.json --out data/sft_synth.jsonl | tail -4
+n_synth = sum(1 for _ in open("data/sft_synth.jsonl"))
+assert n_synth > 0, "no trajectories were produced -- see the DROP reasons above"
+print("synthetic trajectories:", n_synth)
 """)
 code("""
 # Inspect one trajectory: does it look like what a good agent would do?
@@ -72,17 +77,32 @@ if RESULTS:
 SFT_FILES = "data/sft_synth.jsonl" + (" data/sft_rollouts.jsonl" if RESULTS else "")
 print(SFT_FILES)
 """)
-md("## 4. Dry run — rendering, loss mask, lengths (no GPU work)\nCheck: examples kept, length p90 under the limit, and that the printed *trained tokens* are assistant text / tool calls only.")
+md("## 4. Dry run — rendering, loss mask, lengths (no GPU work)\nCheck: examples kept, the length histogram, and that the printed *trained tokens* are tool calls and the final answer only.")
 code("""
-!python train_lora.py --sft {SFT_FILES} --dry-run
+!python train_lora.py --sft {SFT_FILES} --dry-run --max-seq-len 8192 2>&1 | grep -v UNEXPECTED
 """)
-md("## 5. Train\nFirst a 2-step smoke test: it checks memory, that the loss is finite, and estimates the full run time.")
+md("""## 5. Train
+On a T4 everything runs in fp32 and attention memory grows with the square of sequence length, so the longest examples set the memory peak. The smoke test trains 2 steps on the **longest** examples at a length limit, falling back to a smaller limit if it runs out of memory. The full run then uses the limit that passed.""")
 code("""
-!python train_lora.py --sft {SFT_FILES} --max-steps 2
+import subprocess, sys
+MAXLEN = None
+for L in (8192, 6144, 4096):
+    p = subprocess.run([sys.executable, "train_lora.py", "--sft", *SFT_FILES.split(), "--max-steps", "2", "--max-seq-len", str(L)],
+                       capture_output=True, text=True)
+    log = [l for l in (p.stdout + p.stderr).splitlines() if "UNEXPECTED" not in l]
+    ok = "SMOKE TEST OK" in p.stdout
+    print(f"===== max-seq-len {L}: {'PASSED' if ok else 'FAILED'}")
+    print("\\n".join(log[-14:]))
+    if ok:
+        MAXLEN = L
+        break
+assert MAXLEN, "the smoke test failed at every length limit; send the output above"
+print("using max-seq-len", MAXLEN)
 """)
 code("""
-!python train_lora.py --sft {SFT_FILES} --out adapters/coder_lora --epochs 2 --rank 16 --lr 2e-4
-!cd adapters && zip -qr /kaggle/working/coder_lora.zip coder_lora && ls -la /kaggle/working/coder_lora.zip
+!python train_lora.py --sft {SFT_FILES} --out adapters/coder_lora --epochs 2 --rank 16 --lr 2e-4 --max-seq-len {MAXLEN} 2>&1 | grep -v UNEXPECTED
+assert os.path.exists("adapters/coder_lora/adapter_model.safetensors"), "training did not save an adapter -- see the log above"
+!cp -r splits adapters/coder_lora/ && cd adapters && zip -qr /kaggle/working/coder_lora.zip coder_lora && ls -la /kaggle/working/coder_lora.zip
 """)
 md("""
 ## 6. Evaluate on the held-out val split
