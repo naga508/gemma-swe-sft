@@ -82,11 +82,13 @@ code("""
 !python train_lora.py --sft {SFT_FILES} --dry-run --max-seq-len 6144 2>&1 | grep -v UNEXPECTED
 """)
 md("""## 5. Train
-On a T4 everything runs in fp32 and attention memory grows with the square of sequence length, so the longest examples set the memory peak. The smoke test trains 2 steps on the **longest** examples at a length limit, falling back to a smaller limit if it runs out of memory. The full run then uses the limit that passed.""")
+On a T4 everything runs in fp32 and attention memory grows with the square of sequence length, so the longest examples set the memory peak. A limit of 6144 tokens is known to fit on a T4, so the smoke test is skipped by default. Set `MAXLEN = None` to re-run it: it trains 2 steps on the **longest** examples and falls back to a smaller limit if it runs out of memory.""")
 code("""
 import subprocess, sys
-MAXLEN = None
-for L in (6144, 4096):   # 8192 ran out of memory on a 15 GB T4 (fp32), Dec 2026
+# 6144 passed the smoke test on a Kaggle T4 (8192 ran out of memory), Dec 2026.
+# Set MAXLEN = None to re-run the smoke test, e.g. on a different GPU.
+MAXLEN = 6144
+for L in ([] if MAXLEN else (6144, 4096)):
     p = subprocess.run([sys.executable, "train_lora.py", "--sft", *SFT_FILES.split(), "--max-steps", "2", "--max-seq-len", str(L)],
                        capture_output=True, text=True)
     log = [l for l in (p.stdout + p.stderr).splitlines() if "UNEXPECTED" not in l]
@@ -100,6 +102,8 @@ assert MAXLEN, "the smoke test failed at every length limit; send the output abo
 print("using max-seq-len", MAXLEN)
 """)
 code("""
+import os
+assert os.path.exists("data/sft_synth.jsonl"), "training data missing -- the session was reset; run the notebook from the top"
 !python train_lora.py --sft {SFT_FILES} --out adapters/coder_lora --epochs 2 --rank 16 --lr 2e-4 --max-seq-len {MAXLEN} 2>&1 | grep -v UNEXPECTED
 assert os.path.exists("adapters/coder_lora/adapter_model.safetensors"), "training did not save an adapter -- see the log above"
 !cp -r splits adapters/coder_lora/ && cd adapters && zip -qr /kaggle/working/coder_lora.zip coder_lora && ls -la /kaggle/working/coder_lora.zip
