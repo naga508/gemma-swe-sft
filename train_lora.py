@@ -385,6 +385,10 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(str(out))           # adapter_config.json + adapter_model.safetensors
+    # loss / learning-rate history, so results don't depend on scrolling through logs
+    with open(out / "training_log.json", "w") as f:
+        json.dump({"args": vars(args), "examples": len(data), "log_history": trainer.state.log_history}, f, indent=1)
+    print("final train loss:", next((h.get("train_loss") for h in reversed(trainer.state.log_history) if "train_loss" in h), None))
     tok.save_pretrained(str(out))
     print("saved adapter to", out)
 
