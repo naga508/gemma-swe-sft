@@ -6,9 +6,9 @@ Fine-tuning the smallest Gemma 4 model to fix real repository bugs as a tool-usi
 agent: verified training data generation, QLoRA SFT with assistant-only loss, and a
 held-out evaluation plan.
 
-**Status:** data pipeline and tests complete (CI runs them on every push); first
-adapter trained on Kaggle (results below). The held-out A/B is next; its result will be
-added here, including if the fine-tune does not help.
+**Status:** first adapter trained and evaluated. **Result: no improvement.** On 22
+held-out tasks both the base model and the adapter resolved 0, and the adapter produced
+a patch far less often (4/22 vs 13/22). Details and what this suggests are below.
 
 New to SFT? See [docs/how_sft_works.md](docs/how_sft_works.md) for a toy example.
 
@@ -96,6 +96,39 @@ The adapter weights check out: all 205 LoRA B matrices moved from their zero
 initialisation, no NaN/Inf. Training loss on 71 examples says the model fits the
 demonstrations, **not** that it fixes more bugs: that is what the held-out A/B in
 [`eval/`](eval/README.md) measures.
+
+## Held-out A/B (first adapter)
+
+Same agent (system prompt, 6 tools, 28-call budget), same 22 val tasks never used in
+training, official `swegemma` harness; the only difference is the merged LoRA.
+Serving: Kaggle 2x T4, `transformers serve` in **float16** (vLLM's Gemma 4 attention
+kernel needs more shared memory than a T4 has), **15 min wall-clock per task**.
+
+| | base E2B | E2B + adapter |
+|---|---|---|
+| resolved | **0 / 22** | **0 / 22** |
+| produced a patch | 13 / 22 | 4 / 22 |
+| hit the 28-call limit | 1 | 6 (5 of them with no edit) |
+| hit the 15-min limit | 9 | 11 |
+| mean tool calls | 11.3 | 17.0 |
+
+Paired on "produced a patch": base-only 10 tasks, adapter-only 1 (exact sign test
+p ≈ 0.012). So on this setup the adapter **made the agent worse at committing to an
+edit**: it spends its budget calling tools without changing the code.
+
+Reading of the result (hypotheses, not yet verified against traces):
+- The synthetic trajectories are all clean successes (find → read → edit → submit in
+  ~6 calls). The model never saw a failed `edit_file`, a wrong guess or a recovery, so
+  when reality diverges it has no learned behaviour for it and loops.
+- Only 71 examples, 10 optimizer steps; trained on full-precision weights but served
+  in fp16, which rounds away part of the small LoRA deltas.
+- Base E2B also resolves 0 here, so "resolved" has no signal at this model size and
+  budget; patch-level metrics (right file edited, patch applies) are needed to see
+  smaller effects.
+
+Next steps: inspect the adapter arm's traces for the looping pattern; add
+failure-and-recovery trajectories (and real rollouts from a stronger model); evaluate
+with patch-level metrics; re-run on hardware that can serve in bf16.
 
 ## Known limits (state these in any write-up)
 
