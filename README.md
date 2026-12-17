@@ -132,6 +132,34 @@ Next steps: inspect the adapter arm's traces for the looping pattern; add
 failure-and-recovery trajectories (and real rollouts from a stronger model); evaluate
 with patch-level metrics; re-run on hardware that can serve in bf16.
 
+## Related findings
+
+An independent public writeup from the same competition (a silver-medal entry; link:
+_TODO_) reports the same outcome with far more compute: a custom TPU v5e-8 QLoRA stack,
+three SFT runs on thousands of real trajectories from strong open-weight teachers, and
+**every adapter scored below the un-tuned agent**. Their traces show the same failure
+family as ours:
+
+| their run | what went wrong | our run |
+|---|---|---|
+| shell-only teacher data mixed in | agent stayed in shell loops; 42/58 tasks with zero edits | adapter used all 28 calls without editing on 5/22 tasks; patches 13/22 → 4/22 |
+| prompts truncated during packing | exact repeated searches nearly doubled | same looping signature (different cause: success-only synthetic data) |
+| clean data, validation NLL 1.01 → 0.32 | still lost: slower teacher pacing ran out of clock | training loss 1.19 → 0.49, task behaviour worse |
+
+Shared lesson: **lower training loss on agent trajectories does not predict a better
+agent.** What matters is whether the data matches how *this* model behaves under *this*
+budget (its own pacing, its own mistakes, recovery from failed edits). Both writeups
+point to the same next step: on-policy rejection sampling in the exact harness.
+
+Further points from that writeup:
+- Gemma 4's global attention layers tie V to K, and frameworks handle this differently,
+  so a `v_proj` adapter on those layers may not behave identically everywhere. (Our
+  evaluation merges the adapter into the weights, which sidesteps the serving path.)
+- Serving an unmerged LoRA in vLLM cost them ~15% decode speed and ~26% KV-cache
+  capacity, which matters under a wall-clock budget.
+- Re-scoring an identical submission moved the leaderboard score by up to 0.05, so
+  small aggregate differences are noise; paired per-task comparisons are needed.
+
 ## Known limits (state these in any write-up)
 
 - Synthetic trajectories never run pytest (no test environment outside the harness
