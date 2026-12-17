@@ -8,3 +8,5 @@ results/
 _train_tmp/
 *.zip
 .ipynb_checkpoints/
+
+!eval/results/

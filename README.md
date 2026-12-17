@@ -112,6 +112,8 @@ kernel needs more shared memory than a T4 has), **15 min wall-clock per task**.
 | hit the 15-min limit | 9 | 11 |
 | mean tool calls | 11.3 | 17.0 |
 
+Per-task results: [`eval/results/`](eval/results/).
+
 Paired on "produced a patch": base-only 10 tasks, adapter-only 1 (exact sign test
 p ≈ 0.012). So on this setup the adapter **made the agent worse at committing to an
 edit**: it spends its budget calling tools without changing the code.
