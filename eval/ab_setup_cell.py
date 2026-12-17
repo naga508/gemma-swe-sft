@@ -89,7 +89,8 @@ if USE_ADAPTER:
     dst.mkdir(parents=True)
     shutil.copy(LORA_SRC / 'adapter_model.safetensors', dst / 'adapter_model.safetensors')
     acfg = json.loads((LORA_SRC / 'adapter_config.json').read_text())
-    acfg['target_modules'] = ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']
+    # keep the training regex (language model only): a plain name list would also match the
+    # vision tower's q_proj/k_proj/..., which PEFT cannot wrap
     acfg['base_model_name_or_path'] = MODEL_NAME
     (dst / 'adapter_config.json').write_text(json.dumps(acfg, indent=2))
 
