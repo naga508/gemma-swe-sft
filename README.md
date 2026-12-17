@@ -128,7 +128,29 @@ Reading of the result (hypotheses, not yet verified against traces):
   budget; patch-level metrics (right file edited, patch applies) are needed to see
   smaller effects.
 
-Next steps: inspect the adapter arm's traces for the looping pattern; add
+### Related findings
+
+An independent competitor, Ritesh (`moonstone34`), reached the same conclusion at much
+larger scale: [331st place (silver) writeup](https://kaggle.com/competitions/gemma-4-developer-agent/writeups/331st-place-silver-offline-evals-context-tunin).
+They trained three QLoRA adapters for the 31B model on thousands of real teacher
+trajectories (DeepSeek, Qwen, Nebius) and every adapter lost to the base agent on paired
+local evals. Their traces show the same failure family as ours: more repeated searches,
+shell loops with far fewer `edit_file` calls, and more tasks ending with an empty patch,
+even when validation loss looked good (held-out NLL 0.316). Their diagnosis was a
+mismatch between the training trajectories and the model's own behaviour and pacing under
+a 28-call, wall-clock-limited budget, and their recommended next step is on-policy
+rejection sampling: train on the model's own verified rollouts.
+
+Two further points from that writeup that bear on this evaluation:
+- **Not every task is solvable.** They found that only 58 of the 129 public tasks are
+  *sound* (the reference patch passes and an empty patch fails); the rest fail test
+  collection or pass with no change. Our 22 val tasks have not been checked this way, so
+  some of the 0/22 may be unsolvable by construction. A gold/empty control run per task
+  is needed before reading resolve rates.
+- **Scores are noisy.** Identical submissions moved by several tasks between runs, which
+  is why the comparison above is paired per task.
+
+Next steps: run gold/empty controls on the val tasks to find the solvable ones; inspect the adapter arm's traces for the looping pattern; add
 failure-and-recovery trajectories (and real rollouts from a stronger model); evaluate
 with patch-level metrics; re-run on hardware that can serve in bf16.
 
