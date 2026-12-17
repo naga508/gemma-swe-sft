@@ -326,7 +326,7 @@ def main():
     if skipped:
         print("TrainingArguments: this transformers version does not accept", skipped)
     targs = TrainingArguments(**{k: v for k, v in targ_kwargs.items() if k in accepted})
-    print(f"optimizer steps: {total_steps}, warmup steps: {warmup}")
+    print(f"planned optimizer steps (estimate): {total_steps}, warmup steps: {warmup}")
     import torch.nn.functional as F
 
     class SelectiveLossTrainer(Trainer):
@@ -369,6 +369,7 @@ def main():
     t0 = time.time()
     result = trainer.train()
     secs = time.time() - t0
+    print(f"optimizer steps actually run: {trainer.state.global_step}")
     for i in range(n_gpu):
         print(f"  cuda:{i} peak memory: {torch.cuda.max_memory_allocated(i) / 2**30:.1f} GiB")
     if args.max_steps > 0:

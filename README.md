@@ -6,9 +6,9 @@ Fine-tuning the smallest Gemma 4 model to fix real repository bugs as a tool-usi
 agent: verified training data generation, QLoRA SFT with assistant-only loss, and a
 held-out evaluation plan.
 
-**Status:** data pipeline and tests complete (CI runs them on every push).
-Training and the held-out A/B are next; results will be added here, including if the
-fine-tune does not help.
+**Status:** data pipeline and tests complete (CI runs them on every push); first
+adapter trained on Kaggle (results below). The held-out A/B is next; its result will be
+added here, including if the fine-tune does not help.
 
 New to SFT? See [docs/how_sft_works.md](docs/how_sft_works.md) for a toy example.
 
@@ -72,6 +72,31 @@ Then evaluate on `splits/val_ids.json` with the starter notebook's Evaluator, wi
 without the adapter, same config. With about 25 val tasks, ±1–2 tasks is noise, so repeat
 runs before claiming a gain.
 
+## Results so far
+
+**Data** (107 train tasks): 91 synthetic trajectories, each verified to reproduce its
+reference patch. Dropped 16: 12 with more than 12 hunks, 3 whose patch edits a file
+missing from the snapshot, 1 with no unique edit anchor. 71 fit the 6,144-token limit.
+
+**Training** (Kaggle, one Tesla T4, fp32 compute over a 4-bit base):
+
+| setting | value |
+|---|---|
+| base | `gemma-4-e2b-it` (Transformers weights), audio/vision encoders removed |
+| LoRA | rank 16, alpha 32, attention + MLP projections of the language model (24.2M params) |
+| schedule | 2 epochs, lr 2e-4 cosine, effective batch 8 → 10 optimizer steps |
+| max length | 6,144 tokens (8,192 ran out of memory on a 15 GB T4) |
+| time / memory | 1 h 37 min, peak 11.3 GiB |
+
+| | epoch 1 | epoch 2 | mean |
+|---|---|---|---|
+| training loss (assistant tokens only) | 1.194 | 0.489 | 0.842 |
+
+The adapter weights check out: all 205 LoRA B matrices moved from their zero
+initialisation, no NaN/Inf. Training loss on 71 examples says the model fits the
+demonstrations, **not** that it fixes more bugs: that is what the held-out A/B in
+[`eval/`](eval/README.md) measures.
+
 ## Known limits (state these in any write-up)
 
 - Synthetic trajectories never run pytest (no test environment outside the harness
@@ -80,5 +105,7 @@ runs before claiming a gain.
 - The user prompt approximates the harness's `build_agent_prompt`. For best fidelity,
   paste the exact opening message from a real trace into `sft_common.build_user_prompt`.
 - Patches that delete files, touch binaries, or exceed 12 hunks are skipped.
+- The 6,144-token limit drops the longest trajectories (19 of 90), so training slightly
+  favours tasks with shorter trajectories.
 - The LoRA must be trained on full-precision weights; serving it on the QAT checkpoint
   needs a quick check that quality holds.
