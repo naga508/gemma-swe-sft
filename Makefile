@@ -8,6 +8,8 @@ test-fast:            ## self-tests + masking + end-to-end CLI (~10 s)
 	$(PY) tests/test_mask.py /tmp/one.jsonl
 	$(PY) tests/test_parse_patch.py
 	$(PY) tests/e2e_cli.py
+	$(PY) eval/trace_metrics.py --selftest
+	$(PY) eval/export_rollouts.py --selftest
 
 test: test-fast       ## + fuzz: random multi-site patches on real stdlib code (~40 s)
 	$(PY) tests/fuzz_synth.py 300

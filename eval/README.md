@@ -28,3 +28,7 @@ QAT (w4a16) checkpoint the harness uses; the A/B measures it in that setting.
 
 With 22 tasks, a difference of 1-2 tasks is within noise; repeat runs (different
 seeds) before claiming a gain.
+
+## Next: ReAct prompting on Gemma 4 26B
+
+See [`react/README.md`](react/README.md): the same 22 val tasks, Gemma 4 26B A4B served with llama.cpp on 2×T4, harness prompt vs ReAct prompt, with per-task behaviour metrics ([`trace_metrics.py`](trace_metrics.py)).
