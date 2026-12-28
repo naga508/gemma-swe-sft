@@ -15,7 +15,7 @@ import os, re, json, glob, time, shutil, subprocess
 from pathlib import Path
 import requests as _rq
 
-GGUF_REPO = 'ggml-org/gemma-4-26B-A4B-it-GGUF'
+GGUF_REPO = 'bartowski/google_gemma-4-26B-A4B-it-GGUF'   # ~15.5 GB at Q4_K_M; fits across 2xT4
 GGUF_QUANT = 'Q4_K_M'
 CTX = 32768                  # harness compaction keeps prompts under ~16K tokens
 LLAMA_DIR = Path('/tmp/llama.cpp')

@@ -10,7 +10,7 @@ This experiment asks the prompting question first, on a much stronger model:
 
 | | base arm | react arm |
 |---|---|---|
-| model | Gemma 4 26B A4B, 4-bit GGUF (`ggml-org/gemma-4-26B-A4B-it-GGUF`, Q4_K_M), llama.cpp on 2×T4 | same |
+| model | Gemma 4 26B A4B, 4-bit GGUF (`bartowski/google_gemma-4-26B-A4B-it-GGUF`, Q4_K_M), llama.cpp on 2×T4 | same |
 | system prompt | the competition agent's prompt (`sft_common.DEFAULT_SYSTEM_PROMPT`) | same + [`react_addendum.md`](react_addendum.md) |
 | native thinking | off (`--reasoning-budget 0`) | off |
 | tools, sampling, budget | 6 tools, temperature 0.2, 28 tool calls, 20 min per task | same |
