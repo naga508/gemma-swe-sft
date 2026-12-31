@@ -20,7 +20,11 @@ import requests as _rq
 
 GGUF_REPO = 'bartowski/google_gemma-4-26B-A4B-it-GGUF'   # ~15.5 GB at Q4_K_M; fits across 2xT4
 GGUF_QUANT = 'Q4_K_M'
-CTX = 32768                  # harness compaction keeps prompts under ~16K tokens
+CTX = 65536                  # 64K: headroom over harness compaction (~14K target) AND occasional
+                             # large tool outputs. A 32K ctx overflowed (seen: 33.6K-token request);
+                             # the react arm writes a thought per call, so it fills context faster than
+                             # base - too small a ctx would penalise react and bias the A/B. Gemma 4 uses
+                             # sliding-window attention, so KV-cache cost barely grows with ctx length.
 LLAMA_DIR = Path('/tmp/llama.cpp')
 MODEL_DIR = Path('/tmp/gguf')          # /kaggle/working is capped at 20 GB; /tmp is larger
 TRACE_PATH = WORKING_DIR / f'traces_{ARM}.jsonl'
