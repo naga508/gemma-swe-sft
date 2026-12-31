@@ -64,9 +64,26 @@ if globals().get('MAX_TASKS'):
 print(f'{ARM}: {len(SAMPLE_TASKS)} val tasks | budget: {max_time_minutes} min, {max_tool_calls} calls, {timeout_seconds}s/command')
 limits, gen_constraints = build_submission_limits()
 
+# graph_dir / embeddings_dir: optional code-graph + embedding retrieval inputs shipped
+# with the competition data. The original notebook passes sibling subdirs of DATA_DIR;
+# their exact names vary by data version, so discover them, falling back to None. Our agent
+# prompt tells the model to use `git grep` rather than semantic search, so None is harmless.
+def _discover_dir(base, *needles):
+    try:
+        for p in sorted(base.iterdir()):
+            if p.is_dir() and any(n in p.name.lower() for n in needles):
+                return p
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    return None
+GRAPH_DIR = globals().get('GRAPH_DIR') or _discover_dir(DATA_DIR, 'graph')
+EMBEDDINGS_DIR = globals().get('EMBEDDINGS_DIR') or _discover_dir(DATA_DIR, 'embed')
+print('DATA_DIR children:', [p.name for p in sorted(DATA_DIR.iterdir())] if DATA_DIR.exists() else '(missing)')
+print(f'graph_dir -> {GRAPH_DIR} | embeddings_dir -> {EMBEDDINGS_DIR}')
+
 # Configure Evaluator to run Phase 1 (agent patch generation) and Phase 2 (verification)
 # using the subprocess sandbox backend and the submission's eval_config parameters
-eval_config = EvalConfig(
+_eval_kwargs = dict(
     tasks_path=TASKS_PATH,
     snapshots_dir=DATA_DIR / 'snapshots',
     results_dir=WORKING_DIR / 'results',
@@ -89,11 +106,21 @@ eval_config = EvalConfig(
         'token_threshold': 14336,
         'event_retention_size': 5,
     },
-    graph_dir=GRAPH_DIR,
-    embeddings_dir=EMBEDDINGS_DIR,
     wheels_dir=DATA_DIR / 'wheels',
     verbose=False,
 )
+# include the optional retrieval dirs only when discovered; let EvalConfig default them otherwise
+for _k, _v in (('graph_dir', GRAPH_DIR), ('embeddings_dir', EMBEDDINGS_DIR)):
+    if _v is not None:
+        _eval_kwargs[_k] = _v
+try:
+    eval_config = EvalConfig(**_eval_kwargs)
+except TypeError as e:
+    # this EvalConfig requires graph_dir/embeddings_dir: pass them explicitly, even as None
+    print('EvalConfig requires explicit retrieval dirs:', str(e)[:200])
+    _eval_kwargs.pop('graph_dir', None)
+    _eval_kwargs.pop('embeddings_dir', None)
+    eval_config = EvalConfig(**_eval_kwargs, graph_dir=GRAPH_DIR, embeddings_dir=EMBEDDINGS_DIR)
 
 evaluator = Evaluator(eval_config)
 predictions = []
