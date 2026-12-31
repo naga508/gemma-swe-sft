@@ -38,9 +38,25 @@ server_bin = LLAMA_DIR / 'build' / 'bin' / 'llama-server'
 if not server_bin.exists():
     if not LLAMA_DIR.exists():
         sh(['git', 'clone', '--depth', '1', 'https://github.com/ggml-org/llama.cpp', str(LLAMA_DIR)])
+    # CMake's FindCUDAToolkit needs libcuda.so to create the CUDA::cuda_driver target, but the Kaggle
+    # build host ships only the stub under .../stubs. Symlink it where the linker looks (build-time only;
+    # the real driver is used at run time) and point cmake at the stubs dir.
+    stub_dirs = []
+    for stub in (glob.glob('/usr/local/cuda*/lib64/stubs/libcuda.so')
+                 + glob.glob('/usr/local/cuda*/targets/*/lib/stubs/libcuda.so')):
+        stub_dirs.append(os.path.dirname(stub))
+        link = os.path.join(os.path.dirname(os.path.dirname(stub)), 'libcuda.so')
+        if not os.path.exists(link):
+            try:
+                os.symlink(stub, link)
+            except OSError:
+                pass
+    print('cuda stub dirs:', stub_dirs or 'NONE FOUND')
+    cuda_lib_flag = [f'-DCMAKE_LIBRARY_PATH={os.pathsep.join(stub_dirs)}'] if stub_dirs else []
+    shutil.rmtree(LLAMA_DIR / 'build', ignore_errors=True)   # drop any stale/failed CMake cache
     sh(['cmake', '-S', str(LLAMA_DIR), '-B', str(LLAMA_DIR / 'build'), '-DGGML_CUDA=ON',
         '-DCMAKE_CUDA_ARCHITECTURES=75', '-DLLAMA_CURL=OFF', '-DBUILD_SHARED_LIBS=OFF',
-        '-DCMAKE_BUILD_TYPE=Release'])
+        '-DCMAKE_BUILD_TYPE=Release', *cuda_lib_flag])
     sh(['cmake', '--build', str(LLAMA_DIR / 'build'), '-j', str(os.cpu_count() or 4),
         '--target', 'llama-server'])
 assert server_bin.exists(), 'llama-server build failed; see the output above'
