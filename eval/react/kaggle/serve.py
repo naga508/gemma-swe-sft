@@ -41,18 +41,25 @@ if not server_bin.exists():
     # CMake's FindCUDAToolkit needs libcuda.so to create the CUDA::cuda_driver target, but the Kaggle
     # build host ships only the stub under .../stubs. Symlink it where the linker looks (build-time only;
     # the real driver is used at run time) and point cmake at the stubs dir.
-    stub_dirs = []
-    for stub in (glob.glob('/usr/local/cuda*/lib64/stubs/libcuda.so')
-                 + glob.glob('/usr/local/cuda*/targets/*/lib/stubs/libcuda.so')):
-        stub_dirs.append(os.path.dirname(stub))
-        link = os.path.join(os.path.dirname(os.path.dirname(stub)), 'libcuda.so')
-        if not os.path.exists(link):
-            try:
-                os.symlink(stub, link)
-            except OSError:
-                pass
-    print('cuda stub dirs:', stub_dirs or 'NONE FOUND')
-    cuda_lib_flag = [f'-DCMAKE_LIBRARY_PATH={os.pathsep.join(stub_dirs)}'] if stub_dirs else []
+    # CMake's FindCUDAToolkit needs an unversioned libcuda.so to create CUDA::cuda_driver. Kaggle ships the
+    # real driver as libcuda.so.1 (and no toolkit stub), so make an unversioned symlink in a dir we control
+    # and point cmake's library search at it.
+    cuda_link_dir = '/tmp/cuda_link'
+    os.makedirs(cuda_link_dir, exist_ok=True)
+    cands = sorted(set(
+        glob.glob('/usr/local/cuda*/lib64/stubs/libcuda.so')
+        + glob.glob('/usr/local/cuda*/targets/*/lib/stubs/libcuda.so')
+        + glob.glob('/usr/lib/x86_64-linux-gnu/libcuda.so*')
+        + glob.glob('/usr/lib64/libcuda.so*')
+        + glob.glob('/usr/local/nvidia/lib64/libcuda.so*')), key=len)
+    print('libcuda candidates:', cands or 'NONE FOUND')
+    cuda_lib_flag = []
+    if cands:
+        link = os.path.join(cuda_link_dir, 'libcuda.so')
+        if os.path.islink(link) or os.path.exists(link):
+            os.remove(link)
+        os.symlink(cands[0], link)
+        cuda_lib_flag = [f'-DCMAKE_LIBRARY_PATH={cuda_link_dir}']
     shutil.rmtree(LLAMA_DIR / 'build', ignore_errors=True)   # drop any stale/failed CMake cache
     sh(['cmake', '-S', str(LLAMA_DIR), '-B', str(LLAMA_DIR / 'build'), '-DGGML_CUDA=ON',
         '-DCMAKE_CUDA_ARCHITECTURES=75', '-DLLAMA_CURL=OFF', '-DBUILD_SHARED_LIBS=OFF',
