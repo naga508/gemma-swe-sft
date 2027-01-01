@@ -21,6 +21,33 @@ The ReAct section asks for one thought before every call, in a fixed shape:
 plus rules that target the observed failures: progress must cite something new, never
 repeat an identical call, change approach after two calls with nothing new, edit by call 12.
 
+## Results
+
+Run 1 — a single headless Kaggle commit (GPU T4 ×2, 8h 50m), both arms on the 22 held-out
+val tasks, paired per task.
+
+| metric | base | react | paired sign test |
+|---|---|---|---|
+| resolved | 4 / 22 | 2 / 22 | p = 0.50 |
+| produced a patch | 20 / 22 | 17 / 22 | p = 0.375 |
+| mean repeat rate | 0.181 | 0.272 | — |
+| mean thought rate | 0.00 | 0.17 | — |
+
+The manipulation worked: the react arm's thought rate went from 0 to 0.17, so the model did
+start narrating a thought before acting. The thoughts did not help. Resolved dropped from 4 to
+2, fewer tasks produced a patch at all (20 → 17), and the repeat rate rose (0.18 → 0.27) — the
+extra reasoning made this small, 4-bit model loop more and converge less, not better. None of
+it is significant at n = 22 (only two discordant resolved pairs, both favouring base), so the
+honest reading is: **on Gemma 4 26B A4B, ReAct-style prompting changes behaviour as intended
+but yields no benefit and a directional regression.** That matches the ReAct paper's own caveat
+that forced/templated reasoning can underperform, and this README's prior note that one or two
+resolved tasks is noise — the behaviour metrics are the more reliable readout, and for react
+they point the wrong way.
+
+Open question for the next run: does a model with more capacity convert the extra reasoning
+into resolved tasks where this one can't? (Plus, per the training plan, bootstrapping SFT data
+from any resolved react rollouts on TRAIN tasks.)
+
 ## Files
 
 - `setup_cell.py`: the prompt-arm switch; writes the agent for one arm.
