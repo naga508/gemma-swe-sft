@@ -1,32 +1,39 @@
 # Auto-generated from gemma_26b_react_ab.ipynb by build_kaggle_runfiles.py. Do not edit by hand.
 # Exec'd from a Kaggle cell with: exec(open(this_file).read(), globals())
 
-"""Serve Gemma 4 26B A4B on Kaggle 2xT4 with llama.cpp. Replaces the starter's vLLM cell.
+"""Serve Qwen2.5-Coder-32B-Instruct on Kaggle 2xT4 with llama.cpp. Replaces the starter's vLLM cell.
 Needs Internet ON (clones llama.cpp, downloads the GGUF from Hugging Face).
 
-Why llama.cpp: vLLM's Gemma 4 attention kernel needs 96 KB shared memory per block (a T4
-has 64 KB), and Transformers + bitsandbytes is very slow for MoE. A 4-bit GGUF (~17 GB)
-splits across the two T4s, and only ~4B parameters are active per token.
+This is the higher-capacity arm of the ReAct study. The 26B baseline is an MoE with only ~4B
+params active per token; this is a 32B *dense* model (all params active on every token). The
+question: does the extra active capacity convert ReAct's written reasoning into resolved tasks
+where the small MoE could not? Everything else in the harness is held identical.
+
+Why llama.cpp: an fp16 32B (~64 GB) will not fit on 2xT4, and Transformers + bitsandbytes is
+slow. A ~4-bit GGUF (IQ4_XS, ~17.5 GB) splits across the two T4s and leaves room for the KV
+cache. Qwen2.5 uses full (not sliding-window) attention, so KV grows with context length; CTX
+is set to what fits beside the weights on 32 GB (see below).
 
 Layout: llama-server on 8001, a small proxy on 8000 that the harness talks to. The proxy
  1. drops request fields the server does not use,
- 2. strips earlier `reasoning_content` from the history (Gemma 4's chat template can re-inject
-    old reasoning in multi-turn tool use, which causes verbatim repetition loops),
+ 2. strips earlier `reasoning_content`/`thinking` from the history,
  3. logs every request and response, tagged with the current task id, to
     /kaggle/working/traces_<ARM>.jsonl, for eval/trace_metrics.py and eval/export_rollouts.py."""
 import os, re, json, glob, time, shutil, subprocess
 from pathlib import Path
 import requests as _rq
 
-GGUF_REPO = 'bartowski/google_gemma-4-26B-A4B-it-GGUF'   # ~15.5 GB at Q4_K_M; fits across 2xT4
-GGUF_QUANT = 'Q4_K_M'
-CTX = 65536                  # 64K: headroom over harness compaction (~14K target) AND occasional
-                             # large tool outputs. A 32K ctx overflowed (seen: 33.6K-token request);
-                             # the react arm writes a thought per call, so it fills context faster than
-                             # base - too small a ctx would penalise react and bias the A/B. Gemma 4 uses
-                             # sliding-window attention, so KV-cache cost barely grows with ctx length.
+GGUF_REPO = 'bartowski/Qwen2.5-Coder-32B-Instruct-GGUF'   # 32B dense; IQ4_XS ~17.5 GB, fits across 2xT4
+GGUF_QUANT = 'IQ4_XS'
+CTX = 32768                  # 32K: the most that fits beside ~17.5 GB of dense weights on 2xT4 with
+                             # f16 KV (Qwen2.5 uses full attention: ~0.26 GB KV per 1K tokens over 64
+                             # layers). Well above the harness compaction target (~14K); a pathological
+                             # tool output could still overflow one request, so compare.py reports the
+                             # per-arm count of non-200s to check that did not fall unevenly on react.
+                             # (The 26B arm could afford 64K only because Gemma's sliding-window
+                             # attention makes its KV nearly free; this dense model cannot.)
 LLAMA_DIR = Path('/tmp/llama.cpp')
-MODEL_DIR = Path('/tmp/gguf')          # /kaggle/working is capped at 20 GB; /tmp is larger
+MODEL_DIR = Path('/tmp/gguf_qwen')     # /kaggle/working is capped at 20 GB; /tmp is larger
 TRACE_PATH = WORKING_DIR / f'traces_{ARM}.jsonl'
 TASK_TAG = Path('/tmp/current_task')   # the evaluation cell writes the task id here
 INFERENCE_API_KEY = os.environ.get('LOCAL_API_KEY', 'EMPTY')
@@ -157,7 +164,7 @@ for p in globals().get('_served', []):
     p.terminate()
 srv = detached([str(server_bin), '-m', str(GGUF), '--host', '127.0.0.1', '--port', '8001',
                 '-ngl', '999', '--split-mode', 'layer', '-c', str(CTX), '--parallel', '1',
-                '--jinja', '--reasoning-budget', '0',     # native thinking off in both arms
+                '--jinja',                                # Qwen2.5-Coder: no native thinking to disable
                 '--temp', '0.2'], '/tmp/llama_server.log')
 assert wait_health('http://127.0.0.1:8001/health', srv), open('/tmp/llama_server.log').read()[-4000:]
 proxy = detached(['python3', '-m', 'uvicorn', 'proxy:app', '--host', '127.0.0.1', '--port', '8000'],

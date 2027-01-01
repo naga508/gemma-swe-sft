@@ -1,12 +1,13 @@
-# Full 26B ReAct A/B batch driver, for a headless Kaggle "Save & Run All (Commit)".
+# Full ReAct A/B batch driver (Qwen2.5-Coder-32B arm), for a headless Kaggle "Save & Run All (Commit)".
 # Runs both arms end to end and then the paired comparison:
-#   base arm   -> ab_26b_base.json  + traces_26b_base.jsonl
-#   react arm  -> ab_26b_react.json + traces_26b_react.jsonl
+#   base arm   -> ab_qwen32_base.json  + traces_qwen32_base.jsonl
+#   react arm  -> ab_qwen32_react.json + traces_qwen32_react.jsonl
 #   compare    -> paired sign tests + behaviour deltas (printed + ab_compare.json)
 #
 # Expects two globals, set by the clone cell that runs before this script:
 #   K          : '<repo>/eval/react/kaggle'   (directory of the run files)
-#   MAX_TASKS  : None for the full 22-task val split, or an int for a quick subset
+#   MAX_TASKS  : int subset (12 for this dense 32B run, so 2 arms + the one-time llama.cpp
+#                build fit under the 12h GPU cap), or None for the full 22-task val split
 #
 # Serving is built once (first serve.py call); for the second arm serve.py skips the
 # ~80-min CUDA build and the GGUF download (both cached in /tmp) and just relaunches
